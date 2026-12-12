@@ -66,7 +66,7 @@
       "docs": "AGENTS.md",
       "language": "JavaScript (ESM)",
       "entry": "index.js#apply(ctx)",
-      "entrySymbols": ["apply", "attach", "performCompact", "attempt", "autoCompact", "notify"],
+      "entrySymbols": ["apply", "attach", "performCompact", "attempt", "autoCompact", "notify", "publishNotice"],
       "exports": ["name", "inject", "apply"],
       "interfaces": [
         { "kind": "command", "name": "compact_queue", "scope": "host", "registeredVia": "ctx.commands.register()（宿主层注册，四条无参命令共用 handler，按 mode + invocation.agent 分流）", "args": [] },
@@ -76,7 +76,7 @@
         { "kind": "cordis-patch", "path": "cordis.patch.yml", "insert": ["dsh-compact-queue"] }
       ],
       "injects": ["commands", "agents", "agentPresets"],
-      "externalServices": ["ctx.agents", "ctx.agentPresets.serviceFor(agent,'compaction')", "agent.inject", "ctx.logger"],
+      "externalServices": ["ctx.agents", "ctx.agentPresets.serviceFor(agent,'compaction')", "agent.inject", "agent.session.append", "ctx.logger"],
       "constants": { "QUEUE_TICK_MS": 2000, "MAX_WAIT_MS": 86400000, "MIN_MESSAGES": 10 },
       "stateMachine": ["none", "queued", "running"],
       "tests": { "present": false, "dirs": [], "framework": null },

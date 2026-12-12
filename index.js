@@ -88,6 +88,25 @@
  * 请求、换不回多少上下文，所以三条触发路径（手动命令、排队补跑、auto）统一
  * 在调用 `compactNow` 之前检查 `agent.session.surface.nodes.length`：不足
  * MIN_MESSAGES 就跳过，连摘要请求都不发。门槛只在插件侧，核心没改。
+ *
+ * ## 七、后台压缩的开始提示直接写进 surface
+ *
+ * 排队补跑与 auto 两条后台通道在调用 `compactNow` 之前会先发一条「开始压缩」
+ * 提示。这条提示**不能**走 `agent.inject`：inject 是「排给下一次 pre-step 的
+ * 上下文」，会话空闲时它会一直滞留在 inbox，直到用户再发一条消息才被 claim
+ * 进聊天流——这正是「会话结束没有开始提示，过一会儿直接冒出压缩成功卡片」
+ * 的原因。压缩本身在 `runMaintenance` 里跑，全程不产生 turn，也不会把 inbox
+ * 里的提示带走。
+ *
+ * 所以开始提示用 `session.append('user/message', …, { surfaceOp: 'append' })`
+ * 直接落 surface（与 agent-loop 落盘上下文消息同一形制）：UI 立即显示为
+ * 折叠 notice，模型下次请求也会看到它。它落在 surface 末尾，而核心
+ * `compactNow` 用 `selectCompactableRange(retainTokens=0)` 保留最后一个节点，
+ * 因此这条提示不会被它自己触发的这次压缩吃掉。
+ *
+ * 完成/失败回执仍走 inject（见「三」）：压缩完成后核心自己会写 checkpoint
+ * 卡片（「上下文已压缩 · 已压缩 N 条历史（约 M tokens）」），再叠加一条完成
+ * notice 会重复；开始提示则是卡片出现前唯一能告诉用户「正在压」的东西。
  */
 
 import { CommandDefinitionId } from '@deepseek-ai/dsh-commands/brand';
@@ -140,6 +159,9 @@ function attach(ctx, agent) {
 		}
 	};
 
+	/** 本次排队是否已经发过「开始压缩」提示：tick 每 2 秒重试，避免反复刷屏。 */
+	let startNotified = false;
+
 	/** 当前会话 surface 节点数；拿不到返回 null（不拦截，交给核心判断）。 */
 	const messageCount = () => {
 		try {
@@ -155,6 +177,7 @@ function attach(ctx, agent) {
 		state = 'none';
 		enqueuedAt = 0;
 		unlimited = false;
+		startNotified = false;
 		if (watcher !== undefined) {
 			clearInterval(watcher);
 			watcher = undefined;
@@ -183,6 +206,27 @@ function attach(ctx, agent) {
 			}));
 		} catch (error) {
 			ctx.logger.warn('compact-queue: notice inject failed for %s: %o', agent.id, error);
+		}
+	};
+
+	/**
+	 * 即时提示：直接落 surface 的 durable user/message（见文件头「七」）。
+	 * 用来发「开始压缩」——压缩结束前不会有 checkpoint 卡片，inject 的空闲滞留
+	 * 会让用户在整个摘要生成期间看不到任何反馈。
+	 */
+	const publishNotice = (text, summary) => {
+		if (!isLive()) return;
+		try {
+			agent.session.append('user/message', createUserMessage({
+				content: [{ type: 'text', text }],
+				source: {
+					kind: 'compact-queue',
+					form: 'notice',
+					summary: boundContextSummary(summary ?? text),
+				},
+			}), { surfaceOp: 'append' });
+		} catch (error) {
+			ctx.logger.warn('compact-queue: surface notice failed for %s: %o', agent.id, error);
 		}
 	};
 
@@ -238,6 +282,14 @@ function attach(ctx, agent) {
 			);
 			return;
 		}
+		// 每轮排队只提示一次：tick 通道会反复尝试，不能每次尝试都甩一条开始提示。
+		if (!startNotified) {
+			startNotified = true;
+			publishNotice(
+				`排队压缩开始：正在压缩 ${count} 条历史，摘要生成后会自动生效。`,
+				`排队压缩开始：${count} 条`,
+			);
+		}
 		running = true;
 		const ac = new AbortController();
 		activeAbort = ac;
@@ -249,7 +301,9 @@ function attach(ctx, agent) {
 			activeAbort = undefined;
 		}
 		if (state !== 'queued') return; // 排队已被命令取消/接管
-		if (outcome.kind === 'busy') return; // 会话仍忙，继续等下一个 idle
+		// 会话仍忙：继续等下一个 idle。开始提示已经发过，这里保持 startNotified=true，
+		// 否则 tick 每 2 秒重试一次就会刷出一条新的「开始压缩」。
+		if (outcome.kind === 'busy') return;
 		stopQueue();
 		if (outcome.kind === 'done') {
 			const { shadowedSeqs, shadowedTokenCount } = outcome.result;
@@ -281,6 +335,11 @@ function attach(ctx, agent) {
 			);
 			return;
 		}
+		// auto 每次 idle 翻转只调用一次，不需要跨尝试去重。
+		publishNotice(
+			`自动压缩开始：正在压缩 ${count} 条历史，摘要生成后会自动生效。`,
+			`自动压缩开始：${count} 条`,
+		);
 		running = true;
 		const ac = new AbortController();
 		activeAbort = ac;
@@ -292,7 +351,11 @@ function attach(ctx, agent) {
 			activeAbort = undefined;
 		}
 		if (ac.signal.aborted) return; // cancel 已撤销：静默收尾，不再回执
-		if (outcome.kind === 'busy') return; // 会话被占用：跳过本次，不排队重试，等下一次 idle
+		if (outcome.kind === 'busy') {
+			// 开始提示已经发出，必须补一句「没压」，否则用户会以为压缩还在进行。
+			publishNotice('自动压缩跳过：会话正忙，本次未执行。', '自动压缩跳过：会话正忙');
+			return; // 不排队重试，等下一次 idle
+		}
 		if (outcome.kind === 'done') {
 			const { shadowedSeqs, shadowedTokenCount } = outcome.result;
 			notify(

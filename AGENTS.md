@@ -28,7 +28,9 @@
 2. **作用域必须落在 agent**。`compactNow` 要求严格 idle 的 agent，排队要盯的是**这一个 agent**
    的状态翻转，不是全局某个会话。
 3. **回执不伪装成用户消息，也不唤醒模型**。后台完成后用 `form: 'notice'` 注入，UI 折叠成一行
-   summary，不额外烧 token。
+   summary，不额外烧 token。**但「开始压缩」提示例外**：inject 在空闲会话里会滞留 inbox 到下一次
+   唤醒，所以排队补跑 / auto 的开始提示直接 `session.append(..., { surfaceOp: 'append' })` 落
+   surface，保证压缩一开始就可见（见 `index.js` 文件头「七」）。
 
 ## 架构总览
 
@@ -50,7 +52,9 @@ apply(ctx)                            ← 宿主 ctx，拿得到 agents / agentP
                           ├─ setInterval(2s).unref()      → attempt(false)   ← 兜底 tick（auto 不启动）
                           ├─ performCompact() → ctx.agentPresets.serviceFor(agent,'compaction')
                           │                     .compactNow(agent, signal)   ← 跨 realm 取服务
-                          └─ notify() → agent.inject(createUserMessage({ source: { form:'notice' } }))
+                          ├─ notify() → agent.inject(createUserMessage({ source: { form:'notice' } }))
+                          └─ publishNotice() → session.append('user/message', …, { surfaceOp:'append' })
+                                                ← 开始提示：直接落 surface，空闲也立即可见
 ```
 
 三条官方接缝（对应 `index.js` 文件头注释的「一」）：
@@ -60,6 +64,7 @@ apply(ctx)                            ← 宿主 ctx，拿得到 agents / agentP
 | 全局命令注册 | `ctx.commands.register()`（宿主 ctx，四条无参命令各注册一次，共用 handler） | **不能**用 `agent.ctx.commands`：agent scope 的 backing fiber 无 `inject`，`commands` 不在其 fiber 祖先链上，取属性直接抛 `cannot get property "commands" without inject`。命令全局注册，agent 维度由 handler 收到的 `invocation.agent` 决定 |
 | 跨 realm 取服务 | `ctx.agentPresets.serviceFor(agent, 'compaction')` | compaction 挂在 preset 的 isolate realm，宿主层 `inject` 不到（注入发生在任何会话存在之前）。取不到就如实报错，不猜 |
 | notice 注入 | `agent.inject(createUserMessage({ source: { kind:'compact-queue', form:'notice' } }))` | 与 `dsh-tool-jobs` 的完成通知同形制；不冒充 `kind:'user'`，不唤醒模型 |
+| 开始提示落 surface | `agent.session.append('user/message', createUserMessage(...), { surfaceOp: 'append' })` | inject 是「排给下一次 pre-step」的：空闲会话里它滞留 inbox，用户在整个摘要生成期间看不到反馈。append 是 agent-loop 落盘上下文消息的同一形制，UI 立即显示；它是 surface 最后一个节点，核心 `selectCompactableRange(retainTokens=0)` 会保留它，不会被本次压缩吃掉 |
 
 **双通道触发**（缺一不可）：`agent/status` 只在 `idle ⇄ running` 字符串翻转时发射，而
 `compactNow` 内部的 maintenance（idle→maintenance→idle）全程都是 idle、**不发事件**，所以除了
@@ -86,8 +91,11 @@ graph TD
     B2 --> B4["attempt()<br/>status 事件 + 2s tick 双通道"]
     B2 --> B7["autoCompact()<br/>只吃 status idle 翻转，不递归"]
     B2 --> B5["notify()<br/>notice 注入回执"]
+    B2 --> B8["publishNotice()<br/>开始提示落 surface"]
     B4 --> B6["performCompact()<br/>serviceFor(agent,'compaction')"]
     B7 --> B6
+    B4 --> B8
+    B7 --> B8
 
     click A "./AGENTS.md" "架构与约束"
     click B "./index.js" "唯一源码"
@@ -100,7 +108,7 @@ graph TD
 
 | 模块 | 路径 | 职责 | 入口 | 生命周期 |
 |---|---|---|---|---|
-| 宿主插件 | [index.js](index.js) | 在宿主层注册四条无参全局命令（共用 handler），为每个 agent 维护独立的排队状态机，压缩完成/失败以 notice 回执 | `apply(ctx)` → `attach(ctx, agent)` | 宿主层加载；attach 出的监听器/定时器随 agent scope 卸载 |
+| 宿主插件 | [index.js](index.js) | 在宿主层注册四条无参全局命令（共用 handler），为每个 agent 维护独立的排队状态机，压缩完成/失败以 notice 回执，开始提示直接落 surface | `apply(ctx)` → `attach(ctx, agent)` | 宿主层加载；attach 出的监听器/定时器随 agent scope 卸载 |
 | bundle 补丁 | [cordis.patch.yml](cordis.patch.yml) | `- insert:` 一行 `id: dsh-compact-queue`，把插件挂到宿主层 | — | profile 装载时读取 |
 | 包元数据 | [package.json](package.json) | `name` / `exports` / `files` / `dsh.bundle.patch`；已设 `publishConfig.public`（尚未发 npm） | — | — |
 | 用户文档 | [README.md](README.md) | 安装（Web / git 源 / `link:` 三种装法 + 装完确认 + 卸）、命令与回执原文对照表、结构/扩展点占用、排错、两层验证、已知边界 | — | — |
@@ -131,6 +139,7 @@ timer 逻辑时至少覆盖这五条：
 7. **auto 撤销/隔离**：auto 开着时 `/compact_queue_cancel` → 回执带「并关闭自动压缩」，之后不再自动压；两会话分别开 auto 互不影响；重启后 auto 默认关。
 8. **命令名拦截**：四条命令在 `/` 补全菜单里都能出现，且敲下去都被拦截（不变成普通消息发给模型）。
 9. **10 条门槛**：手动命令 / 排队补跑 / auto 在历史不足 10 条时都回「不足 10 条」提示，且 `compactNow` 一次都不调用；攒到 10 条后正常压缩。
+10. **开始提示即时可见**：忙时排队 → 本轮结束、压缩一开始就要看到 `排队压缩开始：…`（durable surface 消息，不能延迟到下次唤醒）；auto 同理 `自动压缩开始：…`；tick 通道反复重试只应出一条开始提示。`busy` 时 auto 要补 `自动压缩跳过：会话正忙，本次未执行。`
 
 无可用压缩范围时 `compactNow` 返回 `null`，按终态成功处理（「当前没有可压缩的历史」），不重试——
 这是刻意口径，不是 bug。`ManualCompactionError` 除 `busy` 外全部终态，避免坏循环烧摘要请求。
@@ -144,6 +153,7 @@ timer 逻辑时至少覆盖这五条：
 - 常量集中在文件头（`QUEUE_TICK_MS`、`MAX_WAIT_MS`、`MAX_WAIT_TEXT`、`MIN_MESSAGES`），文案常量（`USAGE`、`AUTO_ON_TEXT`、`AUTO_OFF_TEXT`、`FAILURE_TEXT`）放在函数之前；`/compact_queue_unlimited` 的无限等待由 `unlimited` 布尔控制，跳过 `MAX_WAIT_MS` 判定。
 - auto 通道与排队通道共用 `running` 锁与 `activeAbort`：处理 auto 时先判 `state !== 'none'` 让排队优先，busy 只跳过不排队；新增触发通道必须同时核对「不重叠」与「不递归」两条。
 - **10 条门槛的判定要三条路径都加**：`messageCount()` 读 `agent.session.surface.nodes.length`（拿不到返回 `null`，不拦截，交给核心）；手动命令在置 `queued` 前、排队补跑在超时判定后、`autoCompact()` 在 `running` 检查后各判一次。三条路径的跳过都要给提示——手动走 CommandResult 文本，另两条走 `notify()` notice。别只改一条路径。
+- **开始提示走 `publishNotice()`（durable surface），不要改回 `notify()`（inject）**：空闲会话里 inject 的 notice 会滞留 inbox 到下一次唤醒，用户就会重新变成「压缩无声进行、结束时突然冒出卡片」。手动命令路径不需要开始提示——`ctx.commands` 在 handler 运行期间已经写了 `command/run`，UI 的命令卡片自带 running 态。`startNotified` 只用来压 tick 通道的重复提示：每轮排队只发一条，busy 后保持 true，`stopQueue()` 才复位。
 
 ## AI 使用指引
 
@@ -158,6 +168,7 @@ timer 逻辑时至少覆盖这五条：
 
 ## 变更记录
 
+- **2026-12-13T03:20+08:00** 修「压缩无声进行、结束时突然冒出卡片」：用户实测会话结束后没有压缩开始提示，过一会儿直接出现「上下文已压缩」卡片。根因是后台路径（排队补跑 / auto）在 `compactNow` 前没有任何提示，而 `agent.inject` 的 notice 在空闲会话里会滞留 inbox 到下一次唤醒，即使补了也不即时。`attach()` 新增 `publishNotice()`：用 `session.append('user/message', createUserMessage({...form:'notice'}), { surfaceOp: 'append' })` 把开始提示直接落 surface（与 agent-loop 落盘上下文消息同形制）；`attempt()` 在 `running = true` 前发 `排队压缩开始：正在压缩 N 条历史，摘要生成后会自动生效。`（`startNotified` 去重，tick 每 2 秒重试不刷屏，busy 保持 true，`stopQueue()` 复位）；`autoCompact()` 发 `自动压缩开始：…`，`busy` 时补 `自动压缩跳过：会话正忙，本次未执行。`。手动命令路径不加（命令卡片已有 running 态）。开始提示落在 surface 末尾，核心 `selectCompactableRange(retainTokens=0)` 保留最后节点，不会被本次压缩吃掉。README / AGENTS / `.agents/index.json` 同步功能表、回执对照、验证清单与已知边界。`node --check` + fake-ctx 模拟：手动不发、排队补跑一条开始 + 一条完成、auto 一条开始 + 一条完成、不足 10 条零提示、tick 反复 busy 只发一条开始、auto busy 开始 + 跳过两条。
 - **2026-11-24T01:30+08:00** 新增**最少 10 条历史消息门槛**（用户定 N=10，并强调「没压缩也要有提示」）：`MIN_MESSAGES = 10`，`attach()` 加 `messageCount()`（读 `agent.session.surface.nodes.length`，拿不到返回 `null` 不拦截）/ `belowMin()`。三条路径各加一次判定：手动命令在置 `queued` 前返回 `当前历史消息 N 条，不足 10 条，未压缩。`；排队补跑 `attempt()` 在超时判定后 `stopQueue()` 并发 notice `排队压缩跳过：当前历史消息 N 条，不足 10 条，本次未执行。`（tick 通道也发，用户要提示）；`autoCompact()` 在 `running` 检查后发 notice `自动压缩跳过：…`。notice 不唤醒模型，不递归。核心 `compactNow` 未改（它 2 条就肯压，门槛只在插件侧）。`AUTO_ON_TEXT` 同步加门槛说明。README / AGENTS / `.agents/index.json` 同步功能表、回执表、排错、验证、已知边界与版本到 0.6。本地 `node --check` + fake-ctx 模拟四路径：9 条时三路径都提示且 `compactNow` 零调用，20 条时正常压缩。发版 `0.6`：提交 `cb67a02`，附注 tag `0.6`（对象 `f534160`）指向同一提交，`git push origin main` 与 `git push origin 0.6` 经 SOCKS5 代理推送成功；`git ls-remote` 核对远端 main = `cb67a02`、`0.6^{}` = `cb67a02`。本机 01:27:41 重启 dsh（在 01:22 改完源码之后），宿主日志无 `ERR_MODULE_NOT_FOUND` / bundle 激活失败。
 - **2026-11-22T13:45+08:00** 命令改为**无参命令族**：用户实测 DSH 的斜杠命令输入框不接受参数（`/compact_queue auto` 整段被当普通消息发给模型），尽管后端 `parseCommand` 会解析 `rawInput`。`apply()` 由注册一条改为注册四条无参命令：`/compact_queue`、`/compact_queue_unlimited`、`/compact_queue_auto`、`/compact_queue_cancel`，共用 handler 按 `mode` + `invocation.agent` 分派；`runCommand(mode, invocation)` 保留旧参数写法兼容。README / AGENTS / `.agents/index.json` 同步命令名、排错口径、版本到 0.5。本机 web profile 从 `#0.2` 副本切到 `link:` 安装；为修 `ERR_MODULE_NOT_FOUND`，仓库内加了 `node_modules/@deepseek-ai` 符号链接（`.git/info/exclude` 排除）。`node --check` 与本地模拟注册验证四条命令全部注册；13:49 重启 dsh，宿主日志无 `ERR_MODULE_NOT_FOUND` / bundle 激活失败。发版 `0.5`：提交 `8316264`，附注 tag `0.5` 指向同一提交，`git push origin main` 与 `git push origin 0.5` 经 SOCKS5 代理推送成功，`git ls-remote` 核对远端 main = `8316264`、`0.5^{}` = `8316264`。
 - **2026-11-22T12:10+08:00** 新增 `/compact_queue auto`（每次空闲自动压缩，仅限当前会话，不递归）：`attach()` 增 `autoEnabled` 布尔，新增 `autoCompact()` 只由 `agent/status` 的 idle 翻转调用（不启动 tick、不排队，靠 maintenance 不发事件 + notice `wakeup=false` 保证不递归）；`cancel` 连带关 auto；`dispose` 清 autoEnabled。USAGE 加 auto、新增 `AUTO_ON_TEXT`/`AUTO_OFF_TEXT`，命令 description 更新。README（功能/用法/auto 专节/回执/排错/验证/已知边界）与本文件（愿景/架构图/双通道/模块图/测试/编码规范/AI 指引）同步更新。已纳入 `0.4`（已推送到 origin）；本机 web profile 仍指向 0.2 副本，需切依赖 + 重启才生效。
