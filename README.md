@@ -68,7 +68,7 @@ dsh plugin --profile web add github:dongasai/dsh_compact_queue
 # 或
 dsh plugin --profile web add git+https://github.com/dongasai/dsh_compact_queue.git
 # 钉版本（URL 后加 #<tag>，锁到某个发布版本来复现问题 / 稳定使用）
-dsh plugin --profile web add github:dongasai/dsh_compact_queue#0.6
+dsh plugin --profile web add github:dongasai/dsh_compact_queue#0.7
 ```
 
 `dsh plugin --profile <name> <pnpm args>` 把参数交给
@@ -78,8 +78,8 @@ dsh plugin --profile web add github:dongasai/dsh_compact_queue#0.6
 - `--profile` **必填**（不写直接报 `required option '--profile <name> not specified'`）。
 - **必须带 `git+` 或 `github:` 前缀**。`git@github.com:owner/repo.git` 这种 scp 写法不会被认成
   git spec，pnpm 会把它当路径，装出一条指向不存在目录的 `link:` 死链。
-- **钉版本**：URL 后加 `#`（上面第三条命令就是钉 `0.6`），tag / 分支 / commit 都行；
-  本仓库当前 tag 是 `0.6`，对应 `package.json` 的 `0.6.0` —— 不带 `#` 则跟 `main` 走，
+- **钉版本**：URL 后加 `#`（上面第三条命令就是钉 `0.7`），tag / 分支 / commit 都行；
+  本仓库当前 tag 是 `0.7`，对应 `package.json` 的 `0.7.0` —— 不带 `#` 则跟 `main` 走，
   每次装到的都可能是新代码。
 - pnpm 默认会拦 `prepare` 等依赖构建脚本；本包**没有任何构建步骤**（纯 ESM 源码 + 一个 cordis
   补丁，没有编译产物），不会遇到。
@@ -268,10 +268,32 @@ Host 半边 `inject: ['commands', 'agents', 'agentPresets']` —— 要宿主层
 - auto 的开关也由人敲命令控制（`/compact_queue_auto` 开/关、`/compact_queue_cancel` 连带关）；agent 不会自己开启它。开启状态只在该会话内存里，重启即关闭。
 - 核心 `/compact` 行为一字未改；本插件失败也不影响那条命令。
 
+## 可用 DSH 版本
+
+`package.json` 的 `engines.dsh` 声明**可用 DSH 版本**范围（DSH 的 `evaluatePluginCompatibility` 读取它；声明了 `engines.dsh` 时忽略 `peerDependencies`，预发布版本也参与比较）：
+
+| 本插件版本 | 可用 DSH 版本（`engines.dsh`） | 实测 / 说明 |
+| --- | --- | --- |
+| 0.7.0 | `>=0.2.2-rc.5 <=0.3.0-rc.2` | 在 DSH 0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2 上验证 |
+| 0.1–0.6 | 未声明 | 在 DSH 0.2.2-rc.5 上可导入/运行；0.3.x 上因 `@deepseek-ai/dsh-commands/brand` 子路径被移除而加载失败 |
+
+0.3.x 的适配改动：
+
+- `CommandDefinitionId` 改为从包根 `@deepseek-ai/dsh-commands` 导入（0.3 移除了 `./brand` 子路径导出；0.2.x 根入口本就重导出同一函数，两端通用）。
+- `ManualCompactionError` 同时按 `instanceof` 与 `name === 'ManualCompactionError'` 识别；`link:` 安装或宿主/插件各持一份 `@deepseek-ai/dsh-compaction` 时，不同模块实例的 class 无法通过 `instanceof`，只认 `instanceof` 会把 `busy` 误判成致命失败。
+
+其他说明：
+
+- 升级 DSH 前先读安装目录的 `docs/upgrade-guide/README.md`；本插件只占用宿主接缝 `commands` / `agents` / `agentPresets`，并导入 `dsh-commands`、`dsh-compaction`、`dsh-llm` 的公开导出。
+- `link:` 开发安装依赖仓库内的 `node_modules/@deepseek-ai` 符号链接；它必须指向**正在运行**的 DSH 安装里的同名目录（版本不一致会出现 `ERR_PACKAGE_PATH_NOT_EXPORTED` 或跨版本模块实例问题）。git / tarball 安装由 DSH resolver 路由到安装内副本，没有这个坑。
+- **每日巡检**：DSH 定时任务「每日检查 DSH 新版本并发布兼容版本」每天 09:00（Asia/Shanghai）检查 `@deepseek-ai/dsh` 的最新版是否落在 `engines.dsh` 内。不在范围内时按最新版做兼容性测试；通过后升一个插件版本并扩大「可用 DSH 版本」；不需要改代码时发一个只更新可用 DSH 版本和版本文案的空版本；无法兼容或测试失败时只报告，不发版、不推送。
+
 ## 排错
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
+| 启动日志报 `Package subpath './brand' is not defined by "exports"` | DSH 0.3 移除了 `@deepseek-ai/dsh-commands/brand` 子路径；旧代码从该子路径导入 `CommandDefinitionId` | 升级到包含 0.3 兼容修复的代码（已改为从 `@deepseek-ai/dsh-commands` 包根导入），然后重启 dsh |
+| `link:` 安装升级 DSH 后报导入错误或 `busy` 不排队 | 仓库 `node_modules/@deepseek-ai` 符号链接仍指向旧/另一版本的安装 | 把该符号链接改指向当前运行 DSH 安装的 `node_modules/@deepseek-ai`（或改用 git/tarball 安装），重启 dsh |
 | 命令补全里没有 `/compact_queue` | 没重启；或 Web 上装了没点「立即启用」；或装到了别的 profile | 按「安装 → 装完确认」逐条核：`dsh --profile web --dump-config \| grep -A1 dsh-compact-queue` 有没有那三行 |
 | `/compact_queue_auto` 等命令被当成普通消息发给模型 | 运行中的实例在装 0.5 前就启动了、没重启；或 bundle 没被选中 | 重启 dsh 服务；再敲 `/` 看补全菜单有没有 `compact_queue_auto`。**DSH 命令不接受参数**：`/compact_queue auto` 这种写法一定会变普通消息，必须用无参命令 `/compact_queue_auto` |
 | 一直回「已排队」不下去 | 会话确实一直被占用（长任务、subagent、其它 maintenance 占着） | 等本轮结束；或 `/compact_queue_cancel` 撤销 |
@@ -279,8 +301,9 @@ Host 半边 `inject: ['commands', 'agents', 'agentPresets']` —— 要宿主层
 | 回「当前历史消息 N 条，不足 10 条」 | 本会话 surface 历史不够，门槛拦截，未发摘要请求 | 继续对话攒到 10 条；这是刻意省 token 的门槛，不是故障 |
 | 回「本会话挂载的 agent preset 没有提供 compaction 服务」 | 当前 preset 没挂 compaction 实现 | 换回带压缩的 preset；这不是排队逻辑的问题 |
 | 排队到 24 小时突然消失、没有任何提示 | tick 通道命中超时的已知静默缺陷 | 用 `/compact_queue_unlimited` 排队可绕过超时；详见「已知边界」第 3 条 |
-| 装完报「找不到包」 | git 规格写成 `git@…` scp 写法，被当成本地路径 | 改成 `github:dongasai/dsh_compact_queue#0.6` |
-| 报 tag 不存在 | 钉了未发布的版本 | `git ls-remote --tags origin` 选真实 tag（当前 `0.6`） |
+| 装完报「找不到包」 | git 规格写成 `git@…` scp 写法，被当成本地路径 | 改成 `github:dongasai/dsh_compact_queue#0.7` |
+| 报 tag 不存在 | 钉了未发布的版本 | `git ls-remote --tags origin` 选真实 tag（当前 `0.7`） |
+| 插件被 DSH 拒绝加载：`incompatible-version` / 要求不满足 | 当前 DSH 版本不在该插件版本的 `engines.dsh`（可用 DSH 版本）区间内 | 换用支持当前 DSH 的插件版本（见「可用 DSH 版本」表），或升级 DSH 后重试 |
 
 ## 怎么验证
 
@@ -290,7 +313,7 @@ Host 半边 `inject: ['commands', 'agents', 'agentPresets']` —— 要宿主层
 node --check index.js                                        # 语法：无输出即通过
 npm pack --dry-run                                           # 应恰好 4 个文件（index.js / cordis.patch.yml / package.json / README.md）
 grep -n 'dsh-compact-queue' ~/.dsh/profiles/web/package.json  # 两行：dependencies + dsh.profile.bundles（安装时自动登记）
-git ls-remote --tags origin                                  # 当前应看到 0.1、0.2、0.3、0.4、0.5、0.6 及各自指向的提交
+git ls-remote --tags origin                                  # 当前应看到 0.1、0.2、0.3、0.4、0.5、0.6、0.7 及各自指向的提交
 dsh --profile web --dump-config | grep -A1 dsh-compact-queue                 # 期望三行，见「装完确认」
 ```
 
@@ -324,9 +347,9 @@ dsh --profile web --dump-config | grep -A1 dsh-compact-queue                 # �
 
 ## 发版
 
-- 当前版本：`package.json` 的 `0.6.0` ↔ 附注 tag `0.6`（**不带 `v`**，延续 `0.1` / `0.2` / `0.3` 的命名）
+- 当前版本：`package.json` 的 `0.7.0` ↔ 附注 tag `0.7`（**不带 `v`**，延续 `0.1` / `0.2` / `0.3` 的命名）
 - 远端：`origin` = `git@github.com:dongasai/dsh_compact_queue.git`
-- 流程：改 `package.json.version` → `git tag -a 0.6 -m …` → **`git push origin main` 与 `git push origin 0.6` 两条都推**（只推分支会漏 tag，克隆方拉不到对应版本）
+- 流程：改 `package.json.version` 与 `engines.dsh`（可用 DSH 版本）→ `git tag -a 0.7 -m …` → **`git push origin main` 与 `git push origin 0.7` 两条都推**（只推分支会漏 tag，克隆方拉不到对应版本）
 
 ## 相关文件
 

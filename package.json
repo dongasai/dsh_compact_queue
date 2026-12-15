@@ -1,7 +1,10 @@
 {
   "name": "@dongasai/dsh-compact-queue",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <=0.3.0-rc.2"
+  },
   "description": "Host-registered /compact_queue command family (4 no-arg commands) with per-agent queues: runs compaction now when idle (skips with a notice when history has fewer than 10 messages), otherwise queues it and fires on the next idle window (core /compact only reports busy).",
   "meta": {
     "title": "压缩排队 compact_queue",
