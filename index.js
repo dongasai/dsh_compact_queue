@@ -109,7 +109,9 @@
  * notice 会重复；开始提示则是卡片出现前唯一能告诉用户「正在压」的东西。
  */
 
-import { CommandDefinitionId } from '@deepseek-ai/dsh-commands/brand';
+// 0.3.0 起 `@deepseek-ai/dsh-commands/brand` 子路径不再导出（0.2.x 的根入口本就重导出同一函数），
+// 所以一律从包根导入，兼容 0.2.2-rc.5 与 0.3.x 两端。
+import { CommandDefinitionId } from '@deepseek-ai/dsh-commands';
 import { ManualCompactionError } from '@deepseek-ai/dsh-compaction';
 import { boundContextSummary, createUserMessage } from '@deepseek-ai/dsh-llm';
 
@@ -247,7 +249,9 @@ function attach(ctx, agent) {
 			if (result === null) return { kind: 'empty' };
 			return { kind: 'done', result };
 		} catch (error) {
-			if (error instanceof ManualCompactionError) {
+			// 宿主与插件可能各持一份 @deepseek-ai/dsh-compaction（例如 link: 安装时仓库 node_modules），
+			// 不同模块实例的 class 无法通过 instanceof；同时按公开的 name + code 识别，避免把 busy 误判成致命失败。
+			if (error instanceof ManualCompactionError || error?.name === 'ManualCompactionError') {
 				if (error.code === 'busy') return { kind: 'busy' };
 				return { kind: 'fatal', text: FAILURE_TEXT[error.code] ?? `压缩失败（${String(error.code)}）。` };
 			}
