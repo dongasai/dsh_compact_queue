@@ -286,7 +286,7 @@ Host 半边 `inject: ['commands', 'agents', 'agentPresets']` —— 要宿主层
 
 - 升级 DSH 前先读安装目录的 `docs/upgrade-guide/README.md`；本插件只占用宿主接缝 `commands` / `agents` / `agentPresets`，并导入 `dsh-commands`、`dsh-compaction`、`dsh-llm` 的公开导出。
 - `link:` 开发安装依赖仓库内的 `node_modules/@deepseek-ai` 符号链接；它必须指向**正在运行**的 DSH 安装里的同名目录（版本不一致会出现 `ERR_PACKAGE_PATH_NOT_EXPORTED` 或跨版本模块实例问题）。git / tarball 安装由 DSH resolver 路由到安装内副本，没有这个坑。
-- **每日巡检**：DSH 定时任务「每日检查 DSH 新版本并发布兼容版本」每天 09:00（Asia/Shanghai）检查 `@deepseek-ai/dsh` 的最新版是否落在 `engines.dsh` 内。不在范围内时按最新版做兼容性测试；通过后升一个插件版本并扩大「可用 DSH 版本」；不需要改代码时发一个只更新可用 DSH 版本和版本文案的空版本；无法兼容或测试失败时只报告，不发版、不推送。
+- **每日巡检**：DSH 定时任务「每日检查 DSH 新版本并发布兼容版本」每天 12:00 和 21:00（Asia/Shanghai）检查 `@deepseek-ai/dsh` 的最新版是否落在 `engines.dsh` 内。不在范围内时按最新版做兼容性测试；通过后升一个插件版本并扩大「可用 DSH 版本」；不需要改代码时发一个只更新可用 DSH 版本和版本文案的空版本；无法兼容或测试失败时只报告，不发版、不推送。
 
 ## 排错
 
