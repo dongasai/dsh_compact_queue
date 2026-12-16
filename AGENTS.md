@@ -80,7 +80,7 @@ busy 时只跳过本次，不排队重试。autoEnabled 与排队状态共用 `r
 
 ```mermaid
 graph TD
-    A["(根) dsh_compact_queue<br/>@dongasai/dsh-compact-queue 0.7.0"] --> B["index.js<br/>宿主插件（唯一源码）"]
+    A["(根) dsh_compact_queue<br/>@dongasai/dsh-compact-queue 0.8.0"] --> B["index.js<br/>宿主插件（唯一源码）"]
     A --> C["cordis.patch.yml<br/>bundle 补丁：宿主层一行 insert"]
     A --> D["package.json<br/>exports / files / dsh.bundle"]
     A --> E["README.md<br/>用法·状态机·失败映射"]
@@ -119,7 +119,7 @@ graph TD
 
 | 目的 | 做法 |
 |---|---|
-| 装进 profile | 三条通路：Web 插件页「添加插件」→ 点「立即启用」；`dsh plugin --profile web add github:dongasai/dsh_compact_queue#0.7`；`link:<仓库绝对路径>`。`dsh plugin` 走 `@deepseek-ai/dsh-plugin-manager/operations`，装完由 `reconcile()` 把声明了 `dsh.bundle` 的包自动选进 `dsh.profile.bundles`，**不需要手写注册行**。当前 web profile 是 `"@dongasai/dsh-compact-queue": "link:/data/ai/dsh/dsh_compact_queue"`（2026-11-22 由 `#0.2` 副本切过来）。**`link:` 坑**：DSH 按真身目录解析裸导入 `@deepseek-ai/*`，仓库里要放 `node_modules/@deepseek-ai` 符号链接指向 npx 安装内同名目录（本机已建，并用 `.git/info/exclude` 排除，不进版本库），否则启动报 `ERR_MODULE_NOT_FOUND`、bundle 激活失败；git 源 / tarball 装出来的是真实目录，没有这个坑 |
+| 装进 profile | 三条通路：Web 插件页「添加插件」→ 点「立即启用」；`dsh plugin --profile web add github:dongasai/dsh_compact_queue#0.8`；`link:<仓库绝对路径>`。`dsh plugin` 走 `@deepseek-ai/dsh-plugin-manager/operations`，装完由 `reconcile()` 把声明了 `dsh.bundle` 的包自动选进 `dsh.profile.bundles`，**不需要手写注册行**。当前 web profile 是 `"@dongasai/dsh-compact-queue": "link:/data/ai/dsh/dsh_compact_queue"`（2026-11-22 由 `#0.2` 副本切过来）。**`link:` 坑**：DSH 按真身目录解析裸导入 `@deepseek-ai/*`，仓库里要放 `node_modules/@deepseek-ai` 符号链接指向 npx 安装内同名目录（本机已建，并用 `.git/info/exclude` 排除，不进版本库），否则启动报 `ERR_MODULE_NOT_FOUND`、bundle 激活失败；git 源 / tarball 装出来的是真实目录，没有这个坑 |
 | 每日兼容巡检 | DSH 定时任务「每日检查 DSH 新版本并发布兼容版本」每天 12:00 和 21:00（Asia/Shanghai）投递到当前会话：查 `@deepseek-ai/dsh` 最新版 → 不在 `engines.dsh` 内就按目标版本升级指南与导入/模拟测试做兼容 → 升一个插件版本并发新版（无需改代码时只改 `engines.dsh` 与版本文案，发空版本）→ tag 并推送；测试失败只报告、不发版 |
 | 卸载 | `dsh plugin --profile web remove @dongasai/dsh-compact-queue`；`reconcile()` 会把它从 `dsh.profile.bundles` 一并摘掉，重启后命令消失 |
 | 让改动生效 | **重启 `dsh web`**。命令在 `apply()` 里注册四条；模块按已解析 URL 进 ESM 缓存，`plugin_manager` 关→开**不会**重新 import，热改一律不生效。没有浏览器半边，不需要 `pnpm run dev:web` 之类的重建。验证装对了：`dsh --profile web --no-open --port 0` 起一个临时实例，看它能否加载该行，再杀掉，别动正在跑的服务 |
@@ -165,7 +165,7 @@ timer 逻辑时至少覆盖这五条：
 - **别顺手"优化"乐观排队**：handler 先置 `queued` 再立刻试一次是刻意设计——省掉二次竞态判定，代价只是忙时多一次无副作用调用。
 - **别给 auto 补 tick 兜底**：auto 的"不递归"完全依赖 maintenance 不发 idle 事件；一旦给它加轮询/排队，压缩自己就会触发下一次压缩，变成无限烧摘要请求。busy 跳过本次是刻意的。
 - **两条已知问题在 README 末尾有账**：① tick 通道命中 24 小时超时是静默取消（`attempt(false)` 不发 notice，`/compact_queue_unlimited` 排队不设超时可绕过）；② `attempt()` 开头连续两次 `isLive()` 属死代码。修任一条要同步更新 README 的「已知边界」。
-- **发版口径**：`package.json.version` 与 tag 同步（当前 `0.7.0` ↔ 附注 tag `0.7`，不带 `v`，与 `gitea_task_issues` 一致）；远端 `origin` = `git@github.com:dongasai/dsh_compact_queue.git`，发版＝本地提交 → `git tag -a 0.7 -m …` → `git push origin main` 与 `git push origin 0.7` 两条都推（只推分支会丢 tag）。直连 GitHub 超时，用 SOCKS5 代理：`GIT_SSH_COMMAND="ssh -o ProxyCommand='nc -X 5 -x 127.0.0.1:1080 %h %p' ssh" git push origin main`。
+- **发版口径**：`package.json.version` 与 tag 同步（当前 `0.8.0` ↔ 附注 tag `0.8`，不带 `v`，与 `gitea_task_issues` 一致）；远端 `origin` = `git@github.com:dongasai/dsh_compact_queue.git`，发版＝本地提交 → `git tag -a 0.8 -m …` → `git push origin main` 与 `git push origin 0.8` 两条都推（只推分支会丢 tag）。直连 GitHub 超时，用 SOCKS5 代理：`GIT_SSH_COMMAND="ssh -o ProxyCommand='nc -X 5 -x 127.0.0.1:1080 %h %p' ssh" git push origin main`。
 - 提交信息沿用 `类型(范围): 中文描述`（已落地的两条：`功能(压缩排队):`、`文档(接入):`）。
 
 ## 变更记录
